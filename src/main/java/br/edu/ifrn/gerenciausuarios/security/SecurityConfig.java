@@ -1,7 +1,8 @@
 package br.edu.ifrn.gerenciausuarios.security;
 
-import br.edu.ifrn.gerenciausuarios.security.JwtService;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -25,6 +26,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 
@@ -39,9 +41,13 @@ public class SecurityConfig {
     @Bean
     SecretKey jwtKey(@Value("${app.jwt.secret}") String segredo) {
         byte[] chave = Base64.getDecoder().decode(segredo);
+
         if (chave.length != 32) {
-            throw new IllegalArgumentException("JWT_SECRET deve conter 32 bytes codificados em Base64.");
+            throw new IllegalArgumentException(
+                    "JWT_SECRET deve conter 32 bytes codificados em Base64."
+            );
         }
+
         return new SecretKeySpec(chave, "HmacSHA256");
     }
 
@@ -52,48 +58,98 @@ public class SecurityConfig {
 
     @Bean
     JwtDecoder jwtDecoder(SecretKey jwtKey) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(jwtKey)
+        NimbusJwtDecoder decoder = NimbusJwtDecoder
+                .withSecretKey(jwtKey)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(JwtService.EMISSOR));
+
+        decoder.setJwtValidator(
+                JwtValidators.createDefaultWithIssuer(JwtService.EMISSOR)
+        );
+
         return decoder;
     }
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        JwtGrantedAuthoritiesConverter papeis = new JwtGrantedAuthoritiesConverter();
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            @Qualifier("corsConfigurationSource")
+            CorsConfigurationSource corsSource
+    ) throws Exception {
+        JwtGrantedAuthoritiesConverter papeis =
+                new JwtGrantedAuthoritiesConverter();
+
         papeis.setAuthoritiesClaimName("papel");
         papeis.setAuthorityPrefix("ROLE_");
 
-        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        JwtAuthenticationConverter converter =
+                new JwtAuthenticationConverter();
+
         converter.setJwtGrantedAuthoritiesConverter(papeis);
 
         return http
                 .csrf(csrf -> csrf.disable())
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .cors(cors -> cors.configurationSource(corsSource))
+                .sessionManagement(session ->
+                        session.sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS
+                        ))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/auth/cadastro", "/auth/login")
+                        .dispatcherTypeMatchers(DispatcherType.ERROR)
                         .permitAll()
+
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/auth/cadastro",
+                                "/auth/login"
+                        )
+                        .permitAll()
+
                         .requestMatchers(HttpMethod.GET, "/usuario/listar")
                         .hasRole("GERENTE")
+
                         .requestMatchers(HttpMethod.GET, "/usuario/{id}")
-                        .permitAll()
+                        .authenticated()
+
                         .requestMatchers(HttpMethod.DELETE, "/usuario/{id}")
                         .hasRole("GERENTE")
+
                         .anyRequest().denyAll()
                 )
-                .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.jwtAuthenticationConverter(converter)))
+                .oauth2ResourceServer(oauth ->
+                        oauth.jwt(jwt ->
+                                jwt.jwtAuthenticationConverter(converter)))
                 .build();
     }
 
-    private CorsConfigurationSource corsConfigurationSource() {
+    @Bean
+    CorsConfigurationSource corsConfigurationSource(
+            @Value("${app.cors.allowed-origins:http://localhost:4200,http://127.0.0.1:4200}")
+            String origens
+    ) {
         CorsConfiguration cors = new CorsConfiguration();
-        cors.setAllowedOrigins(List.of("http://localhost:4200"));
-        cors.setAllowedMethods(List.of("GET", "POST", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Authorization", "Content-Type"));
 
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        cors.setAllowedOrigins(
+                Arrays.stream(origens.split(","))
+                        .map(String::trim)
+                        .filter(valor -> !valor.isEmpty())
+                        .toList()
+        );
+
+        cors.setAllowCredentials(false);
+        cors.setMaxAge(3600L);
+
+        cors.setAllowedMethods(
+                List.of("GET", "POST", "DELETE", "OPTIONS")
+        );
+
+        cors.setAllowedHeaders(
+                List.of("Authorization", "Content-Type")
+        );
+
+        UrlBasedCorsConfigurationSource source =
+                new UrlBasedCorsConfigurationSource();
+
         source.registerCorsConfiguration("/**", cors);
         return source;
     }
